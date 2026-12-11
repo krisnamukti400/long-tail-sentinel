@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Long Tail Sentinel — Solana long-tail alerts</title>
+<style>
+  :root { --bg:#0b1220; --panel:#111c2e; --line:#1f2f47; --txt:#dbe7f5; --mut:#8aa0b8; --up:#2fbf71; --down:#ef5350; --amber:#f5a623; --acc:#4cc2ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  header { padding:18px 22px; border-bottom:1px solid var(--line); display:flex; gap:14px; align-items:baseline; flex-wrap:wrap; }
+  header h1 { margin:0; font-size:22px; }
+  header .sub { color:var(--mut); font-size:13px; }
+  header .pill { margin-left:auto; font-size:12px; border:1px solid var(--line); border-radius:999px; padding:4px 10px; color:var(--mut); }
+  main { max-width:1100px; margin:0 auto; padding:18px 22px 40px; }
+  h2 { font-size:16px; margin:26px 0 10px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; }
+  .stat { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px; }
+  .stat b { display:block; font-size:20px; }
+  .stat span { color:var(--mut); font-size:12px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-left:4px solid var(--acc); border-radius:10px; padding:14px; margin-bottom:10px; }
+  .card .top { display:flex; gap:8px; align-items:baseline; flex-wrap:wrap; }
+  .card .sym { font-weight:700; font-size:17px; }
+  .card .score { margin-left:auto; background:#12314d; color:var(--acc); border-radius:999px; padding:2px 10px; font-size:12px; font-weight:700; }
+  .tag { font-size:11px; text-transform:uppercase; letter-spacing:.04em; color:var(--amber); font-weight:700; }
+  .brief p { margin:6px 0; }
+  .brief .lbl { color:var(--mut); font-size:12px; text-transform:uppercase; letter-spacing:.05em; }
+  .paper { margin-top:8px; font-size:13px; background:#0d1a2b; border:1px dashed var(--line); border-radius:8px; padding:8px 10px; }
+  .paper b { color:var(--amber); }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th,td { text-align:right; padding:7px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th:first-child, td:first-child { text-align:left; }
+  th { color:var(--mut); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  .up { color:var(--up); } .down { color:var(--down); }
+  .badge { font-size:11px; border-radius:4px; padding:1px 6px; margin-left:4px; background:#12314d; color:var(--acc); }
+  .log { font-size:13px; color:var(--mut); }
+  .log div { padding:6px 0; border-bottom:1px solid var(--line); }
+  .log time { color:var(--txt); }
+  button { background:var(--acc); color:#04263d; border:0; border-radius:8px; padding:8px 14px; font-weight:700; cursor:pointer; }
+  button:disabled { opacity:.5; }
+  .row { display:flex; gap:10px; align-items:center; }
+  .note { color:var(--mut); font-size:13px; }
+  .empty { color:var(--mut); padding:10px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>&#128680; Long Tail Sentinel</h1>
+  <span class="sub">Solana long-tail alerts, powered by the CoinGecko API — the agent acts on data, it never trades.</span>
+  <span class="pill" id="statusPill">connecting…</span>
+</header>
+<main>
+  <div class="grid" id="stats"></div>
+
+  <div class="row" style="margin-top:18px">
+    <h2 style="margin:0">Agent signals — ranked</h2>
+    <button id="scanBtn" style="margin-left:auto">Scan now</button>
+  </div>
+  <p class="note">Every signal carries an action brief and a paper-trade plan. Paper plans always require human approval — this agent places no real orders and moves no money.</p>
+  <div id="alerts"><p class="empty">No signals yet — the agent polls CoinGecko every 5 minutes.</p></div>
+
+  <h2>Live market — Solana ecosystem (top by volume)</h2>
+  <div style="overflow-x:auto"><table>
+    <thead><tr><th>Token</th><th>Price</th><th>24h</th><th>1h</th><th>7d</th><th>Volume 24h</th><th>Vol / Mcap</th><th>Mcap</th></tr></thead>
+    <tbody id="tokens"><tr><td colspan="8" class="empty">Loading live data…</td></tr></tbody>
+  </table></div>
+
+  <h2>Trending on CoinGecko</h2>
+  <div id="trending" class="log"><p class="empty">Loading…</p></div>
+
+  <h2>Agent decision log</h2>
+  <div id="decisions" class="log"><p class="empty">No decisions yet.</p></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const fmtUsd = (n) => n == null ? "—" : (Math.abs(n) >= 1 ? "$" + n.toLocaleString("en-US", { maximumFractionDigits: 2 }) : "$" + n.toFixed(6));
+const fmtBig = (n) => n == null ? "—" : "$" + (n >= 1e9 ? (n / 1e9).toFixed(2) + "B" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : (n / 1e3).toFixed(0) + "K");
+const paperHtml = (p) => {
+  if (!p) return "";
+  const levels = p.entryUsd == null ? "no market price yet — watch only" : `entry ${fmtUsd(p.entryUsd)} · target ${fmtUsd(p.targetUsd)} (${p.targetPct > 0 ? "+" : ""}${p.targetPct}%) · stop ${fmtUsd(p.stopUsd)} (${p.stopPct}%)`;
+  return `<div class="paper"><b>PAPER PLAN — ${p.direction}</b> · ${levels} · notional $${p.notionalUsd} · ${p.requires}</div>`;
+};
+const pct = (n) => n == null ? "—" : (n >= 0 ? "+" : "") + n.toFixed(1) + "%";
+const pctCls = (n) => n == null ? "" : (n >= 0 ? "up" : "down");
+const timeAgo = (iso) => { if (!iso) return "—"; const s = Math.max(0, Math.floor((Date.now() - new Date(iso)) / 1000)); if (s < 60) return s + "s ago"; if (s < 3600) return Math.floor(s / 60) + "m ago"; return Math.floor(s / 3600) + "h ago"; };
+
+async function load() {
+  try {
+    const [st, tk, al, dc, tr] = await Promise.all([
+      fetch("/api/status").then((r) => r.json()),
+      fetch("/api/tokens").then((r) => r.json()),
+      fetch("/api/alerts").then((r) => r.json()),
+      fetch("/api/decisions").then((r) => r.json()),
+      fetch("/api/trending").then((r) => r.json()),
+    ]);
+    $("statusPill").textContent = st.ok ? `live · poll #${st.polls} · last ${timeAgo(st.lastPoll)}` : "offline";
+    $("stats").innerHTML = [
+      [st.tokensTracked, "tokens tracked"],
+      [st.alerts, "signals logged"],
+      [st.polls, "polls run"],
+      [(st.pollIntervalMs / 1000) + "s", "poll interval"],
+      [st.coingecko.keyConfigured ? "key set (server)" : "free API, no key", "CoinGecko"],
+    ].map(([b, s]) => `<div class="stat"><b>${b}</b><span>${s}</span></div>`).join("");
+
+    const alerts = (al.alerts || []).slice().sort((a, b) => b.score - a.score);
+    $("alerts").innerHTML = alerts.length ? alerts.slice(0, 12).map((a) => `
+      <div class="card">
+        <div class="top"><span class="tag">${a.type.replaceAll("-", " ")}</span><span class="sym">${a.token.symbol}</span><span class="log">${a.token.name}</span><span class="score">score ${a.score}</span></div>
+        <div class="brief">
+          <p><span class="lbl">What happened — </span>${a.brief.what}</p>
+          <p><span class="lbl">Why it matters — </span>${a.brief.why}</p>
+          <p><span class="lbl">Suggested next step — </span>${a.brief.next}</p>
+        </div>
+        ${paperHtml(a.paperTrade)}
+        <div class="log" style="margin-top:6px">${new Date(a.ts).toLocaleString()} · evidence: ${Object.entries(a.evidence || {}).map(([k, v]) => `${k}=${v}`).join(" · ")}</div>
+      </div>`).join("") : `<p class="empty">No signals above threshold yet — the agent keeps watching.</p>`;
+
+    const tokens = tk.tokens || [];
+    $("tokens").innerHTML = tokens.slice(0, 30).map((t) => {
+      const ratio = t.mcap ? (t.volume24h / t.mcap) : 0;
+      const badge = ratio >= 1 ? `<span class="badge">turnover ${ratio.toFixed(1)}x</span>` : ratio >= 0.5 ? `<span class="badge">hot vol</span>` : "";
+      return `<tr><td><b>${t.symbol}</b> <span class="log">${t.name}</span>${badge}</td><td>${fmtUsd(t.price)}</td><td class="${pctCls(t.change24h)}">${pct(t.change24h)}</td><td class="${pctCls(t.change1h)}">${pct(t.change1h)}</td><td class="${pctCls(t.change7d)}">${pct(t.change7d)}</td><td>${fmtBig(t.volume24h)}</td><td>${ratio.toFixed(2)}x</td><td>${fmtBig(t.mcap)}</td></tr>`;
+    }).join("") || `<tr><td colspan="8" class="empty">No market data yet.</td></tr>`;
+
+    $("trending").innerHTML = (tr.trending || []).slice(0, 10).map((t, i) => `<div>${i + 1}. <b>${t.symbol}</b> ${t.name} <span class="log">(mcap rank ${t.mcapRank ?? "—"})</span></div>`).join("") || `<p class="empty">No trending data yet.</p>`;
+    $("decisions").innerHTML = (dc.decisions || []).slice(0, 15).map((d) => `<div><time>${new Date(d.ts).toLocaleTimeString()}</time> — ${d.note}</div>`).join("") || `<p class="empty">No decisions yet.</p>`;
+  } catch (e) {
+    $("statusPill").textContent = "error: " + e.message;
+  }
+}
+$("scanBtn").onclick = async () => {
+  const b = $("scanBtn"); b.disabled = true; b.textContent = "Scanning…";
+  try { await fetch("/api/scan", { method: "POST" }); await load(); }
+  finally { b.disabled = false; b.textContent = "Scan now"; }
+};
+load();
+setInterval(load, 30000);
+</script>
+</body>
+</html>
