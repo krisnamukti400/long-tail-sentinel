@@ -83,6 +83,21 @@ All trade plans are **paper only**. They are drafts for a human to approve or
 reject. This agent never connects a wallet, never signs a transaction, and
 never places an order.
 
+## Deploy
+
+Two targets, same agent logic (`src/`):
+
+- **Node server** (Render/Railway/any VPS): `node server.js`, polls every
+  5 minutes via `setInterval`, state in `data/state.json`.
+- **Netlify** (serverless, no card): import this repo in Netlify —
+  `netlify.toml` publishes `public/` and routes `/api/*` to
+  `netlify/functions/api.mjs`, which polls on demand when data is >5 min
+  stale. State is ephemeral (`/tmp`), fine for a demo.
+
+Either way, set `COINGECKO_API_KEY` as a server-side environment variable
+(never commit it). Without a key the agent runs on the free public API;
+with an Analyst key it uses the pro API and the new-listings endpoint.
+
 ## License
 
 MIT
